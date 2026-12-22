@@ -73,6 +73,49 @@ services:
         splunk-sourcetype: "docker:container"
         splunk-verify-connection: "false"
 
+  # Dumps the database daily at 02:00 (and once at start) and keeps the last 3 days.
+  # A copy of the live MySQL folder may not start, so Zerobyte backs these up instead.
+  db-backup:
+    image: mysql:9.7.0@sha256:c11782aa2a96624c1efc121768641d96954faa136d6aa82751b032d8c426ffbc
+    restart: unless-stopped
+    init: true
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      TZ: America/Chicago
+      # Fill out the following in Komodo
+      DB_USERNAME: ${DB_USERNAME}
+      MYSQL_PWD: ${DB_PASSWORD}
+    volumes:
+      - /data/price-tracker/backups:/backups
+    entrypoint: ["bash", "-c"]
+    command:
+      - |
+        set -o pipefail
+        while true; do
+          name=pricebuddy-$$(date +%F).sql.gz
+          if mysqldump -h db -u "$$DB_USERNAME" --single-transaction --quick --no-tablespaces \
+              --set-gtid-purged=OFF pricebuddy | gzip > /backups/.partial; then
+            mv /backups/.partial "/backups/$$name"
+            echo "saved $$name"
+            ls -1t /backups/*.sql.gz | tail -n +4 | xargs -r rm --
+          else
+            rm -f /backups/.partial
+            echo "dump failed" >&2
+          fi
+          sleep $$(( $$(date -d 'tomorrow 02:00' +%s) - $$(date +%s) ))
+        done
+    logging:
+      driver: splunk
+      options:
+        splunk-url: "https://splunk-collector.raja-house.com"
+        splunk-token: "${SPLUNK_TOKEN}" # Defined in Komodo Compose file environment variables
+        splunk-index: "docker"
+        splunk-source: "price-tracker-db-backup"
+        splunk-sourcetype: "docker:container"
+        splunk-verify-connection: "false"
+
   scraper:
     build:
       context: .
